@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0a0e13">
+<title>Altitude &amp; Speed — Flight Instruments</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  :root{
+    --bg:#0a0e13;
+    --panel:#121821;
+    --panel-2:#0e131a;
+    --line:#22303d;
+    --ink:#eaf4f8;
+    --ink-dim:#7d94a3;
+    --cyan:#5fd8e8;
+    --green:#33e07a;
+    --amber:#ffb648;
+    --red:#ff5a5a;
+    --mono: ui-monospace, "SF Mono", "Space Mono", Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  html,body{margin:0; padding:0; background:var(--bg); color:var(--ink); font-family:var(--sans); overflow-x:hidden;}
+  body{padding-bottom:env(safe-area-inset-bottom); min-height:100vh;}
+  .wrap{max-width:520px; margin:0 auto; padding:calc(env(safe-area-inset-top) + 10px) 12px 24px;}
+
+  /* status bar */
+  .status{display:flex; align-items:center; gap:8px; font-family:var(--mono); font-size:12px; color:var(--ink-dim); padding:6px 4px 12px; letter-spacing:.02em;}
+  .dot{width:8px; height:8px; border-radius:50%; background:var(--ink-dim); flex:none;}
+  .dot.searching{background:var(--amber); animation:pulse 1.1s infinite;}
+  .dot.good{background:var(--green);}
+  .dot.poor{background:var(--red);}
+  @keyframes pulse{0%,100%{opacity:1;}50%{opacity:.25;}}
+  .status .fill{flex:1;}
+  .status b{color:var(--ink); font-weight:600;}
+
+  h1{font-size:15px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--ink-dim); margin:18px 4px 8px;}
+
+  /* main readout grid: alt tape / center / speed tape */
+  .instruments{display:grid; grid-template-columns:1fr 1.3fr 1fr; gap:8px;}
+  .tape{background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:12px 8px; text-align:center; display:flex; flex-direction:column; justify-content:center; min-height:130px;}
+  .tape .label{font-size:10px; color:var(--ink-dim); letter-spacing:.12em; text-transform:uppercase; margin-bottom:4px;}
+  .tape .value{font-family:var(--mono); font-size:clamp(28px,8vw,36px); font-weight:600; color:var(--cyan); line-height:1;}
+  .tape.spd .value{color:var(--ink);}
+  .tape .unit{font-size:11px; color:var(--ink-dim); margin-top:4px;}
+  .tape .sub{font-family:var(--mono); font-size:11px; color:var(--ink-dim); margin-top:6px;}
+
+  .center-col{display:flex; flex-direction:column; gap:8px;}
+  .compass-box{background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:8px; display:flex; align-items:center; justify-content:center; position:relative;}
+  .compass-box svg{width:100%; height:auto; max-width:180px;}
+  .hdg-readout{position:absolute; bottom:10px; left:50%; transform:translateX(-50%); font-family:var(--mono); font-size:15px; color:var(--ink); background:var(--panel-2); border:1px solid var(--line); border-radius:8px; padding:2px 10px;}
+
+  /* VS + G row */
+  .subrow{display:grid; grid-template-columns:1fr 1fr; gap:8px;}
+  .gauge{background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:10px; }
+  .gauge .label{font-size:10px; color:var(--ink-dim); letter-spacing:.1em; text-transform:uppercase; display:flex; justify-content:space-between;}
+  .gauge .big{font-family:var(--mono); font-size:20px; font-weight:600; margin-top:4px;}
+  .bar-track{position:relative; height:8px; background:var(--panel-2); border-radius:4px; margin-top:8px; overflow:hidden;}
+  .bar-track .zero{position:absolute; top:0; bottom:0; width:2px; background:var(--line); left:50%;}
+  .bar-fill{position:absolute; top:0; bottom:0; background:var(--green); border-radius:4px;}
+  .bar-fill.down{background:var(--amber);}
+  .gzones{position:relative; height:8px; background:linear-gradient(90deg, var(--red) 0%, var(--amber) 22%, var(--green) 40%, var(--green) 60%, var(--amber) 78%, var(--red) 100%); border-radius:4px; margin-top:8px;}
+  .gneedle{position:absolute; top:-4px; width:3px; height:16px; background:var(--ink); border-radius:2px;}
+
+  /* units toggle */
+  .units{display:flex; gap:16px; padding:10px 4px 2px; justify-content:center;}
+  .seg{display:flex; background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow:hidden;}
+  .seg button{font-family:var(--mono); font-size:11px; color:var(--ink-dim); background:transparent; border:none; padding:6px 10px; cursor:pointer;}
+  .seg button.active{background:var(--cyan); color:#04141a; font-weight:700;}
+
+  /* track plot */
+  .plot-box{background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:10px; margin-top:8px;}
+  .plot-box .label{font-size:10px; color:var(--ink-dim); letter-spacing:.1em; text-transform:uppercase; display:flex; justify-content:space-between; margin-bottom:6px;}
+  canvas{width:100%; display:block; border-radius:8px; background:var(--panel-2);}
+
+  #leafletMap{width:100%; height:260px; border-radius:8px; background:var(--panel-2);}
+  #leafletMap .leaflet-control-layers{background:var(--panel); color:var(--ink); border:1px solid var(--line);}
+  #leafletMap .leaflet-control-layers-toggle{filter:invert(1) brightness(1.4);}
+  #leafletMap .leaflet-control-attribution{background:rgba(10,14,19,.75)!important; color:var(--ink-dim)!important; font-size:9px!important;}
+  #leafletMap .leaflet-control-attribution a{color:var(--cyan)!important;}
+  #leafletMap .leaflet-control-scale-line{background:rgba(10,14,19,.75); color:var(--ink); border-color:var(--ink-dim);}
+  .cache-note{font-family:var(--mono); font-size:10px; color:var(--ink-dim); margin-top:6px; text-align:right;}
+
+  /* controls */
+  .controls{display:flex; gap:8px; margin-top:14px; flex-wrap:wrap;}
+  button.action{flex:1; min-width:120px; font-family:var(--sans); font-weight:600; font-size:14px; padding:13px 10px; border-radius:12px; border:1px solid var(--line); background:var(--panel); color:var(--ink); cursor:pointer;}
+  button.action.primary{background:var(--cyan); color:#04141a; border-color:var(--cyan);}
+  button.action.stop{background:var(--red); color:#2a0505; border-color:var(--red);}
+  button.action:disabled{opacity:.4;}
+  button.ghost{background:transparent;}
+
+  .stats{display:flex; justify-content:space-between; font-family:var(--mono); font-size:11px; color:var(--ink-dim); margin-top:10px; padding:0 4px;}
+
+  details{background:var(--panel); border:1px solid var(--line); border-radius:14px; margin-top:14px; padding:10px 14px;}
+  details summary{font-size:12px; color:var(--ink-dim); cursor:pointer; letter-spacing:.06em; text-transform:uppercase;}
+  details p{font-size:13px; line-height:1.5; color:var(--ink-dim); margin:8px 0 2px;}
+  details p b{color:var(--ink);}
+
+  .banner{display:none; background:var(--panel); border:1px solid var(--amber); color:var(--amber); border-radius:12px; padding:12px; font-size:13px; line-height:1.5; margin-bottom:10px;}
+  .banner.show{display:block;}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div id="permBanner" class="banner">
+    Tap <b>Engage</b> below, then allow location (and motion, on iPhone) access when your browser asks. This needs to be open over <b>https://</b> — a plain local file won't get GPS access on iOS.
+  </div>
+
+  <div class="status">
+    <div class="dot" id="fixDot"></div>
+    <span id="fixLabel">No fix</span>
+    <span class="fill"></span>
+    <span id="acc">±– m</span>
+    <span class="fill"></span>
+    <span id="clock">--:--:--</span>
+  </div>
+
+  <div class="instruments">
+    <div class="tape alt">
+      <div class="label">Altitude</div>
+      <div class="value" id="altVal">–</div>
+      <div class="unit" id="altUnit">ft</div>
+      <div class="sub" id="altSub">GPS altitude, not barometric</div>
+    </div>
+
+    <div class="center-col">
+      <div class="compass-box">
+        <svg viewBox="0 0 200 200">
+          <circle cx="100" cy="100" r="92" fill="none" stroke="#22303d" stroke-width="1.5"/>
+          <g id="compassCard"></g>
+          <polygon points="100,10 92,26 108,26" fill="#5fd8e8"/>
+        </svg>
+        <div class="hdg-readout" id="hdgReadout">–––°</div>
+      </div>
+    </div>
+
+    <div class="tape spd">
+      <div class="label">Ground Speed</div>
+      <div class="value" id="spdVal">–</div>
+      <div class="unit" id="spdUnit">kt</div>
+      <div class="sub" id="spdSub">&nbsp;</div>
+    </div>
+  </div>
+
+  <div class="subrow" style="margin-top:8px;">
+    <div class="gauge">
+      <div class="label"><span>Vertical Speed</span><span id="vsNum">0</span></div>
+      <div class="big" id="vsBig">0 <span style="font-size:11px;color:var(--ink-dim);font-weight:400;">ft/min</span></div>
+      <div class="bar-track"><div class="zero"></div><div class="bar-fill" id="vsFill" style="left:50%; width:0%;"></div></div>
+    </div>
+    <div class="gauge">
+      <div class="label"><span>Load (G)</span><span id="gNum">1.00</span></div>
+      <div class="big" id="gBig">1.00 <span style="font-size:11px;color:var(--ink-dim);font-weight:400;">g</span></div>
+      <div class="gzones"><div class="gneedle" id="gNeedle" style="left:40%;"></div></div>
+    </div>
+  </div>
+
+  <div class="units">
+    <div class="seg" id="altSeg">
+      <button data-u="ft" class="active">ft</button>
+      <button data-u="m">m</button>
+    </div>
+    <div class="seg" id="spdSeg">
+      <button data-u="kt" class="active">kt</button>
+      <button data-u="kmh">km/h</button>
+      <button data-u="mph">mph</button>
+    </div>
+  </div>
+
+  <div class="plot-box">
+    <div class="label"><span>Live Map</span><span id="mapStatus">waiting for fix…</span></div>
+    <div id="leafletMap"></div>
+    <div class="cache-note" id="cacheNote">Tiles you've seen are cached for offline viewing</div>
+  </div>
+
+  <div class="controls">
+    <button class="action primary" id="engageBtn">Engage</button>
+    <button class="action ghost" id="logBtn" disabled>Start Log</button>
+  </div>
+  <div class="stats">
+    <span id="statDuration">00:00:00</span>
+    <span id="statPoints">0 points</span>
+    <span id="statMaxAlt">max alt –</span>
+    <span id="statMaxSpd">max spd –</span>
+  </div>
+
+  <div class="controls" id="exportRow" style="display:none;">
+    <button class="action ghost" id="graphBtn">Show Flight Graph</button>
+    <button class="action ghost" id="csvBtn">Export CSV</button>
+    <button class="action ghost" id="jsonBtn">Export JSON</button>
+  </div>
+
+  <div class="plot-box" id="graphBox" style="display:none;">
+    <div class="label"><span>Altitude over time</span><span id="graphAltRange">–</span></div>
+    <canvas id="altGraph" width="480" height="140"></canvas>
+    <div class="label" style="margin-top:12px;"><span>Speed over time</span><span id="graphSpdRange">–</span></div>
+    <canvas id="spdGraph" width="480" height="140"></canvas>
+  </div>
+
+  <details>
+    <summary>Tips for using this in the air</summary>
+    <p><b>Airplane mode is fine.</b> GPS is a receive-only chip and doesn't need cell signal — most phones can still get a fix in airplane mode as long as GPS/location itself is on.</p>
+    <p><b>Window seat helps.</b> A clear-ish view of sky improves signal. Aisle seats or seats under the wing may lose fix more often.</p>
+    <p><b>This reads GPS altitude, not barometric.</b> It can lag, jump, or drop out entirely at cruise — that's normal, not a bug. Expect it to be more reliable during climb and descent than at cruise.</p>
+    <p><b>Keep it running:</b> lock-screen and app-switching will pause location updates on iOS Safari. Keep the screen on and this tab in front for continuous logging.</p>
+  </details>
+
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+(function(){
+  "use strict";
+
+  var state = {
+    unitAlt: 'ft',
+    unitSpeed: 'kt',
+    watchId: null,
+    logging: false,
+    log: [],          // {t, lat, lon, alt_m, spd_mps, hdg}
+    track: [],        // projected {x,y} meters relative to origin
+    origin: null,
+    lastAltM: null,
+    lastAltT: null,
+    vsSmoothed: 0,
+    gSmoothed: 1,
+    lastGoodFixT: null,
+    startT: null,
+    maxAltM: -Infinity,
+    maxSpdMps: -Infinity,
+    gotFirstFix: false
+  };
+
+  var $ = function(id){ return document.getElementById(id); };
+
+  // ---------- secure-context check ----------
+  // Geolocation is blocked outright on insecure origins (file:// or plain http://
+  // to a non-localhost host). No permission prompt fires and no error is thrown --
+  // it just never calls back, which looks identical to "GPS can't get a fix".
+  // Surface this up front so it isn't mistaken for a sensor problem.
+  if (!window.isSecureContext){
+    $('permBanner').classList.add('show');
+    $('permBanner').innerHTML = 'This page is open from <b>' + location.protocol + '//' + location.host + '</b>, which browsers treat as insecure — GPS access is blocked here with no prompt and no error. Serve it over <b>https://</b> (e.g. GitHub Pages, Netlify) or <b>http://localhost</b> for local testing instead.';
+  }
+
+  // ---------- unit conversions ----------
+  function mToFt(m){ return m * 3.28084; }
+  function mpsToKt(v){ return v * 1.94384; }
+  function mpsToKmh(v){ return v * 3.6; }
+  function mpsToMph(v){ return v * 2.23694; }
+
+  function fmtAlt(m){
+    if (m === null || m === undefined || isNaN(m)) return '–';
+    return state.unitAlt === 'ft' ? Math.round(mToFt(m)).toLocaleString() : Math.round(m).toLocaleString();
+  }
+  function fmtSpd(v){
+    if (v === null || v === undefined || isNaN(v)) return '–';
+    var val = state.unitSpeed === 'kt' ? mpsToKt(v) : state.unitSpeed === 'kmh' ? mpsToKmh(v) : mpsToMph(v);
+    return Math.round(val).toLocaleString();
+  }
+
+  // ---------- units toggle ----------
+  document.querySelectorAll('#altSeg button').forEach(function(b){
+    b.addEventListener('click', function(){
+      document.querySelectorAll('#altSeg button').forEach(function(x){ x.classList.remove('active'); });
+      b.classList.add('active');
+      state.unitAlt = b.dataset.u;
+      $('altUnit').textContent = state.unitAlt;
+      if (state.lastAltM !== null) $('altVal').textContent = fmtAlt(state.lastAltM);
+    });
+  });
+  document.querySelectorAll('#spdSeg button').forEach(function(b){
+    b.addEventListener('click', function(){
+      document.querySelectorAll('#spdSeg button').forEach(function(x){ x.classList.remove('active'); });
+      b.classList.add('active');
+      state.unitSpeed = b.dataset.u;
+      $('spdUnit').textContent = state.unitSpeed;
+      if (state.lastSpdMps !== undefined) $('spdVal').textContent = fmtSpd(state.lastSpdMps);
+    });
+  });
+
+  // ---------- compass card ----------
+  (function buildCompass(){
+    var g = $('compassCard');
+    var html = '';
+    var labels = {0:'N',30:'',60:'',90:'E',120:'',150:'',180:'S',210:'',240:'',270:'W',300:'',330:''};
+    for (var deg = 0; deg < 360; deg += 30){
+      var rad = (deg-90) * Math.PI/180;
+      var x1 = 100 + 82*Math.cos(rad), y1 = 100 + 82*Math.sin(rad);
+      var x2 = 100 + 92*Math.cos(rad), y2 = 100 + 92*Math.sin(rad);
+      html += '<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" stroke="#3a4d5c" stroke-width="2"/>';
+      var lx = 100 + 70*Math.cos(rad), ly = 100 + 70*Math.sin(rad);
+      var lbl = labels[deg];
+      if (lbl){
+        html += '<text x="'+lx+'" y="'+(ly+4)+'" text-anchor="middle" font-size="14" fill="#7d94a3" font-family="ui-monospace,monospace">'+lbl+'</text>';
+      }
+    }
+    g.innerHTML = html;
+  })();
+
+  function setHeading(deg){
+    if (deg === null || deg === undefined || isNaN(deg)) return;
+    $('compassCard').setAttribute('transform', 'rotate(' + (-deg) + ' 100 100)');
+    $('hdgReadout').textContent = Math.round(deg).toString().padStart(3,'0') + '°';
+  }
+
+  // ---------- fix status ----------
+  function setFixStatus(kind, label){
+    var dot = $('fixDot');
+    dot.className = 'dot ' + kind;
+    $('fixLabel').textContent = label;
+  }
+
+  function tickClock(){
+    $('clock').textContent = new Date().toLocaleTimeString();
+  }
+  setInterval(tickClock, 1000);
+  tickClock();
+
+  // ---------- live Leaflet map (streets + satellite, tiles cached offline by the service worker) ----------
+  // The map shell is created as soon as you hit Engage, using the last known
+  // position (saved locally from a previous session) as a starting view -- it does
+  // NOT wait for a fresh GPS fix. Waiting for a fix before creating the map meant
+  // the map div just stayed a blank gray box for however long a fix took (which,
+  // indoors or with a weak signal, can be a long time or never).
+  var map = null, flightPath = null, posMarker = null, mapInited = false;
+  var LAST_POS_KEY = 'flightapp_last_pos';
+
+  function loadLastKnownPos(){
+    try {
+      var raw = localStorage.getItem(LAST_POS_KEY);
+      if (!raw) return null;
+      var p = JSON.parse(raw);
+      if (typeof p.lat === 'number' && typeof p.lon === 'number') return p;
+    } catch(e){}
+    return null;
+  }
+  function saveLastKnownPos(lat, lon){
+    try { localStorage.setItem(LAST_POS_KEY, JSON.stringify({lat:lat, lon:lon})); } catch(e){}
+  }
+
+  function initMapShell(){
+    if (mapInited) return;
+    mapInited = true;
+
+    var last = loadLastKnownPos();
+    var startLat = last ? last.lat : 20, startLon = last ? last.lon : 0;
+    var startZoom = last ? 11 : 2;
+
+    map = L.map('leafletMap', { zoomControl: true, attributionControl: true }).setView([startLat, startLon], startZoom);
+
+    var streets = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors'
+    });
+    var satellite = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 19,
+      attribution: 'Tiles &copy; Esri'
+    });
+
+    streets.addTo(map);
+    L.control.layers({ 'Streets': streets, 'Satellite': satellite }, {}, { collapsed: true }).addTo(map);
+    L.control.scale({ imperial: true, metric: true }).addTo(map);
+
+    flightPath = L.polyline([], { color: '#5fd8e8', weight: 3, opacity: 0.85 }).addTo(map);
+
+    // if tiles fail to load (fully offline, never cached) let the person know instead of a silent blank grid
+    var tileErrorCount = 0;
+    streets.on('tileerror', function(){
+      tileErrorCount++;
+      if (tileErrorCount === 1) $('mapStatus').textContent = 'no cached tiles here yet';
+    });
+    streets.on('tileload', function(){ if (state.gotFirstFix) $('mapStatus').textContent = 'tracking'; });
+
+    $('mapStatus').textContent = 'waiting for fix…';
+  }
+
+  function updateMap(lat, lon){
+    if (!mapInited) initMapShell();
+
+    saveLastKnownPos(lat, lon);
+
+    if (!posMarker){
+      posMarker = L.circleMarker([lat, lon], { radius: 5, color: '#33e07a', fillColor: '#33e07a', fillOpacity: 1 }).addTo(map);
+    } else {
+      posMarker.setLatLng([lat, lon]);
+    }
+    flightPath.addLatLng([lat, lon]);
+
+    if (!state.gotFirstFix){
+      state.gotFirstFix = true;
+      map.setView([lat, lon], 13);
+      $('mapStatus').textContent = 'tracking';
+    } else {
+      map.panTo([lat, lon], { animate: true });
+    }
+  }
+
+  // ---------- generic line graph for post-flight review ----------
+  function drawLineGraph(canvas, points, color, valFn, unitLabel, rangeElId){
+    var ctx = canvas.getContext('2d');
+    var w = canvas.width, h = canvas.height, pad = 28;
+    ctx.clearRect(0,0,w,h);
+    if (points.length < 2) return;
+    var vals = points.map(valFn).filter(function(v){return v!==null && !isNaN(v);});
+    if (vals.length < 2) return;
+    var minV = Math.min.apply(null, vals), maxV = Math.max.apply(null, vals);
+    if (minV === maxV){ minV -= 1; maxV += 1; }
+    var t0 = points[0].t, t1 = points[points.length-1].t;
+    var spanT = Math.max(t1-t0, 1);
+
+    ctx.strokeStyle = '#22303d'; ctx.lineWidth = 1;
+    for (var gy=0; gy<=2; gy++){
+      var y = pad + (h-2*pad)*gy/2;
+      ctx.beginPath(); ctx.moveTo(pad,y); ctx.lineTo(w-6,y); ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.strokeStyle = color; ctx.lineWidth = 2;
+    var started = false;
+    points.forEach(function(p){
+      var v = valFn(p);
+      if (v===null || isNaN(v)) return;
+      var x = pad + (w-pad-6) * (p.t - t0)/spanT;
+      var y = h-pad - (h-2*pad) * (v-minV)/(maxV-minV);
+      if (!started){ ctx.moveTo(x,y); started = true; } else ctx.lineTo(x,y);
+    });
+    ctx.stroke();
+
+    ctx.fillStyle = '#7d94a3'; ctx.font = '10px ui-monospace,monospace';
+    ctx.fillText(Math.round(maxV) + ' ' + unitLabel, 2, pad+3);
+    ctx.fillText(Math.round(minV) + ' ' + unitLabel, 2, h-pad+3);
+
+    if (rangeElId) $(rangeElId).textContent = Math.round(minV)+'–'+Math.round(maxV)+' '+unitLabel;
+  }
+
+  // ---------- VS / G gauges ----------
+  function updateVS(fpm){
+    $('vsNum').textContent = Math.round(fpm);
+    $('vsBig').innerHTML = Math.round(fpm) + ' <span style="font-size:11px;color:var(--ink-dim);font-weight:400;">ft/min</span>';
+    var pct = Math.max(-1, Math.min(1, fpm/3000)); // clamp to ±3000fpm scale
+    var fill = $('vsFill');
+    fill.className = 'bar-fill' + (pct<0 ? ' down' : '');
+    if (pct >= 0){ fill.style.left = '50%'; fill.style.width = (pct*50)+'%'; }
+    else { fill.style.left = (50+pct*50)+'%'; fill.style.width = (-pct*50)+'%'; }
+  }
+  function updateG(g){
+    $('gNum').textContent = g.toFixed(2);
+    $('gBig').innerHTML = g.toFixed(2) + ' <span style="font-size:11px;color:var(--ink-dim);font-weight:400;">g</span>';
+    var pct = Math.max(0, Math.min(1, g/3)); // 0..3g across the bar
+    $('gNeedle').style.left = (pct*100)+'%';
+  }
+
+  // ---------- device motion (G-force) ----------
+  function handleMotion(e){
+    var a = e.accelerationIncludingGravity;
+    if (!a || a.x===null) return;
+    var mag = Math.sqrt((a.x||0)*(a.x||0) + (a.y||0)*(a.y||0) + (a.z||0)*(a.z||0)) / 9.80665;
+    state.gSmoothed = state.gSmoothed*0.85 + mag*0.15;
+    updateG(state.gSmoothed);
+  }
+
+  // ---------- geolocation ----------
+  function handlePosition(pos){
+    var c = pos.coords;
+    var now = pos.timestamp;
+    state.lastGoodFixT = now;
+
+    var acc = c.accuracy;
+    $('acc').textContent = '±' + Math.round(acc) + ' m';
+    if (acc <= 20) setFixStatus('good', 'GPS fix');
+    else if (acc <= 60) setFixStatus('searching', 'Weak fix');
+    else setFixStatus('poor', 'Poor fix');
+
+    // altitude
+    if (c.altitude !== null && c.altitude !== undefined){
+      state.lastAltM = c.altitude;
+      $('altVal').textContent = fmtAlt(c.altitude);
+      $('altSub').textContent = (c.altitudeAccuracy ? ('±'+Math.round(c.altitudeAccuracy)+'m accuracy') : 'GPS altitude, not barometric');
+      state.maxAltM = Math.max(state.maxAltM, c.altitude);
+
+      if (state.lastAltT !== null){
+        var dt = (now - state.lastAltT)/1000;
+        if (dt > 0.3){
+          var dAlt = c.altitude - state.prevAltM;
+          var fpm = (dAlt/dt) * 196.85; // m/s -> ft/min
+          state.vsSmoothed = state.vsSmoothed*0.7 + fpm*0.3;
+          updateVS(state.vsSmoothed);
+          state.lastAltT = now;
+          state.prevAltM = c.altitude;
+        }
+      } else {
+        state.lastAltT = now;
+        state.prevAltM = c.altitude;
+      }
+    } else {
+      $('altVal').textContent = '–';
+      $('altSub').textContent = 'No altitude data from this device';
+    }
+
+    // speed
+    if (c.speed !== null && c.speed !== undefined){
+      state.lastSpdMps = c.speed;
+      $('spdVal').textContent = fmtSpd(c.speed);
+      state.maxSpdMps = Math.max(state.maxSpdMps, c.speed);
+    }
+
+    // heading
+    if (c.heading !== null && c.heading !== undefined && !isNaN(c.heading)){
+      setHeading(c.heading);
+    }
+
+    // live map
+    updateMap(c.latitude, c.longitude);
+
+    // log
+    if (state.logging){
+      state.log.push({
+        t: (now - state.startT)/1000,
+        lat: c.latitude, lon: c.longitude,
+        alt_m: c.altitude, spd_mps: c.speed, hdg: c.heading
+      });
+      $('statPoints').textContent = state.log.length + ' points';
+      $('statMaxAlt').textContent = 'max alt ' + fmtAlt(state.maxAltM) + ' ' + state.unitAlt;
+      $('statMaxSpd').textContent = 'max spd ' + fmtSpd(state.maxSpdMps) + ' ' + state.unitSpeed;
+      var el = (now - state.startT)/1000;
+      var hh = String(Math.floor(el/3600)).padStart(2,'0');
+      var mm = String(Math.floor((el%3600)/60)).padStart(2,'0');
+      var ss = String(Math.floor(el%60)).padStart(2,'0');
+      $('statDuration').textContent = hh+':'+mm+':'+ss;
+    }
+  }
+
+  function handlePositionError(err){
+    setFixStatus('poor', 'No signal (' + err.message + ')');
+  }
+
+  // ---------- engage / permissions ----------
+  $('engageBtn').addEventListener('click', function(){
+    if (!('geolocation' in navigator)){
+      $('permBanner').classList.add('show');
+      $('permBanner').textContent = 'This browser has no geolocation support.';
+      return;
+    }
+    var proceed = function(){
+      state.startT = Date.now();
+      setFixStatus('searching', 'Searching…');
+      initMapShell();
+      state.watchId = navigator.geolocation.watchPosition(handlePosition, handlePositionError, {
+        enableHighAccuracy: true, maximumAge: 2000, timeout: 15000
+      });
+      $('engageBtn').textContent = 'Engaged';
+      $('engageBtn').disabled = true;
+      $('logBtn').disabled = false;
+      $('permBanner').classList.remove('show');
+    };
+
+    if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function'){
+      DeviceMotionEvent.requestPermission().then(function(resp){
+        if (resp === 'granted') window.addEventListener('devicemotion', handleMotion);
+        proceed();
+      }).catch(function(){ proceed(); });
+    } else {
+      window.addEventListener('devicemotion', handleMotion);
+      proceed();
+    }
+  });
+
+  // ---------- logging controls ----------
+  $('logBtn').addEventListener('click', function(){
+    if (!state.logging){
+      state.logging = true;
+      state.log = [];
+      state.startT = Date.now();
+      state.maxAltM = -Infinity; state.maxSpdMps = -Infinity;
+      $('logBtn').textContent = 'Stop Log';
+      $('logBtn').classList.add('stop');
+      $('exportRow').style.display = 'none';
+      $('graphBox').style.display = 'none';
+    } else {
+      state.logging = false;
+      $('logBtn').textContent = 'Start Log';
+      $('logBtn').classList.remove('stop');
+      if (state.log.length > 1) $('exportRow').style.display = 'flex';
+    }
+  });
+
+  $('graphBtn').addEventListener('click', function(){
+    var box = $('graphBox');
+    var showing = box.style.display !== 'none';
+    box.style.display = showing ? 'none' : 'block';
+    $('graphBtn').textContent = showing ? 'Show Flight Graph' : 'Hide Flight Graph';
+    if (!showing){
+      drawLineGraph($('altGraph'), state.log, '#5fd8e8', function(p){
+        return p.alt_m===null||p.alt_m===undefined ? null : (state.unitAlt==='ft'? mToFt(p.alt_m): p.alt_m);
+      }, state.unitAlt, 'graphAltRange');
+      drawLineGraph($('spdGraph'), state.log, '#33e07a', function(p){
+        if (p.spd_mps===null||p.spd_mps===undefined) return null;
+        return state.unitSpeed==='kt'? mpsToKt(p.spd_mps) : state.unitSpeed==='kmh'? mpsToKmh(p.spd_mps) : mpsToMph(p.spd_mps);
+      }, state.unitSpeed, 'graphSpdRange');
+    }
+  });
+
+  function download(filename, text){
+    var blob = new Blob([text], {type:'text/plain'});
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  $('csvBtn').addEventListener('click', function(){
+    var rows = ['t_sec,lat,lon,alt_m,speed_mps,heading_deg'];
+    state.log.forEach(function(p){
+      rows.push([p.t.toFixed(1), p.lat, p.lon, p.alt_m, p.spd_mps, p.hdg].map(function(v){return v===null||v===undefined?'':v;}).join(','));
+    });
+    download('flight-log-' + new Date().toISOString().slice(0,19).replace(/[:T]/g,'-') + '.csv', rows.join('\n'));
+  });
+  $('jsonBtn').addEventListener('click', function(){
+    download('flight-log-' + new Date().toISOString().slice(0,19).replace(/[:T]/g,'-') + '.json', JSON.stringify(state.log, null, 2));
+  });
+
+  // ---------- offline tile/app caching ----------
+  if ('serviceWorker' in navigator){
+    navigator.serviceWorker.register('sw.js').catch(function(){ /* ignore if unavailable, app still works online */ });
+  }
+})();
+</script>
+</body>
+</html>
