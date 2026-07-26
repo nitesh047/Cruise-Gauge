@@ -5,9 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Cruise Gauge">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#0a0e13">
-<title>Altitude &amp; Speed — Flight Instruments</title>
+<title>Cruise Gauge — Altitude, Speed &amp; G Instruments</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="icon-192.png" type="image/png">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <style>
   :root{
@@ -86,6 +90,36 @@
   #leafletMap .leaflet-control-scale-line{background:rgba(10,14,19,.75); color:var(--ink); border-color:var(--ink-dim);}
   .cache-note{font-family:var(--mono); font-size:10px; color:var(--ink-dim); margin-top:6px; text-align:right;}
 
+  .speed-legend{display:flex; align-items:center; gap:8px; margin-top:8px; font-family:var(--mono); font-size:10px; color:var(--ink-dim);}
+  .speed-legend .sl-bar{flex:1; height:6px; border-radius:3px; background:linear-gradient(90deg, rgb(59,108,255) 0%, rgb(95,216,232) 25%, rgb(51,224,122) 50%, rgb(255,182,72) 75%, rgb(255,90,90) 100%);}
+
+  /* circular speedometer */
+  .speedo-wrap{position:relative; width:100%; max-width:150px; margin:2px auto 0;}
+  .speedo-wrap canvas{width:100%; height:auto; display:block; background:transparent; border-radius:0;}
+  .speedo-center{position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; pointer-events:none;}
+  .speedo-center .value{font-family:var(--mono); font-size:clamp(24px,7vw,32px); font-weight:600; color:var(--ink); line-height:1;}
+  .speedo-center .unit{font-size:11px; color:var(--ink-dim); margin-top:2px;}
+
+  /* sparklines */
+  canvas.spark{width:100%; height:28px; display:block; margin-top:6px; background:transparent; border-radius:4px;}
+
+  /* G-G diagram */
+  .gg-wrap{display:flex; justify-content:center;}
+  #ggCanvas{width:100%; max-width:220px; height:auto; background:var(--panel-2); border-radius:8px;}
+
+  /* trip summary card */
+  .trip-grid{display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; margin-top:4px;}
+  .trip-stat{background:var(--panel-2); border-radius:8px; padding:8px; text-align:center;}
+  .trip-stat .ts-label{display:block; font-size:9px; color:var(--ink-dim); text-transform:uppercase; letter-spacing:.08em;}
+  .trip-stat .ts-val{display:block; font-family:var(--mono); font-size:15px; color:var(--ink); font-weight:600; margin-top:3px;}
+  .peak-list{margin-top:10px; font-family:var(--mono); font-size:11px; color:var(--ink-dim); display:flex; flex-direction:column; gap:4px;}
+  .peak-list .pk-row{display:flex; justify-content:space-between;}
+  .peak-list .pk-row b{color:var(--ink); font-weight:600;}
+
+  #modeRow.single-col{grid-template-columns:1fr;}
+
+  input[type="range"]{width:100%; accent-color:var(--cyan); background:transparent; margin-top:4px;}
+
   /* controls */
   .controls{display:flex; gap:8px; margin-top:14px; flex-wrap:wrap;}
   button.action{flex:1; min-width:120px; font-family:var(--sans); font-weight:600; font-size:14px; padding:13px 10px; border-radius:12px; border:1px solid var(--line); background:var(--panel); color:var(--ink); cursor:pointer;}
@@ -121,11 +155,20 @@
     <span id="clock">--:--:--</span>
   </div>
 
+  <div class="units" style="padding-top:0; padding-bottom:8px;">
+    <div class="seg" id="modeSeg">
+      <button data-mode="plane" class="active">Plane</button>
+      <button data-mode="car">Car</button>
+      <button data-mode="bike">Bike</button>
+    </div>
+  </div>
+
   <div class="instruments">
     <div class="tape alt">
       <div class="label">Altitude</div>
       <div class="value" id="altVal">–</div>
       <div class="unit" id="altUnit">ft</div>
+      <canvas class="spark" id="altSpark" width="120" height="28"></canvas>
       <div class="sub" id="altSub">GPS altitude, not barometric</div>
     </div>
 
@@ -142,8 +185,14 @@
 
     <div class="tape spd">
       <div class="label">Ground Speed</div>
-      <div class="value" id="spdVal">–</div>
-      <div class="unit" id="spdUnit">kt</div>
+      <div class="speedo-wrap">
+        <canvas id="speedoCanvas" width="160" height="160"></canvas>
+        <div class="speedo-center">
+          <div class="value" id="spdVal">–</div>
+          <div class="unit" id="spdUnit">kt</div>
+        </div>
+      </div>
+      <canvas class="spark" id="spdSpark" width="120" height="28"></canvas>
       <div class="sub" id="spdSub">&nbsp;</div>
     </div>
   </div>
@@ -153,11 +202,32 @@
       <div class="label"><span>Vertical Speed</span><span id="vsNum">0</span></div>
       <div class="big" id="vsBig">0 <span style="font-size:11px;color:var(--ink-dim);font-weight:400;">ft/min</span></div>
       <div class="bar-track"><div class="zero"></div><div class="bar-fill" id="vsFill" style="left:50%; width:0%;"></div></div>
+      <canvas class="spark" id="vsSpark" width="200" height="26"></canvas>
     </div>
     <div class="gauge">
       <div class="label"><span>Load (G)</span><span id="gNum">1.00</span></div>
       <div class="big" id="gBig">1.00 <span style="font-size:11px;color:var(--ink-dim);font-weight:400;">g</span></div>
       <div class="gzones"><div class="gneedle" id="gNeedle" style="left:40%;"></div></div>
+    </div>
+  </div>
+
+  <div class="subrow" id="modeRow" style="margin-top:8px;">
+    <div class="gauge" id="turbGauge">
+      <div class="label"><span id="turbLabel">Turbulence</span><span id="turbNum">–</span></div>
+      <div class="big" id="turbBig">– <span style="font-size:11px;color:var(--ink-dim);font-weight:400;">/ 100</span></div>
+      <div class="bar-track"><div class="bar-fill" id="turbFill" style="left:0; width:0%; background:var(--green);"></div></div>
+    </div>
+    <div class="gauge" id="leanGauge" style="display:none;">
+      <div class="label"><span>Lean Angle</span><span id="leanSideLabel">–</span></div>
+      <div class="big"><span id="leanBig">0°</span> <span style="font-size:11px;color:var(--ink-dim);font-weight:400;">max <span id="leanMax">0°</span></span></div>
+      <div class="bar-track"><div class="zero"></div><div class="bar-fill" id="leanFill" style="left:50%; width:0%;"></div></div>
+    </div>
+  </div>
+
+  <div class="plot-box">
+    <div class="label"><span>G-G Diagram</span><span id="ggStatus">lateral vs accel/brake</span></div>
+    <div class="gg-wrap">
+      <canvas id="ggCanvas" width="220" height="220"></canvas>
     </div>
   </div>
 
@@ -176,6 +246,11 @@
   <div class="plot-box">
     <div class="label"><span>Live Map</span><span id="mapStatus">waiting for fix…</span></div>
     <div id="leafletMap"></div>
+    <div class="speed-legend">
+      <span>0</span>
+      <div class="sl-bar"></div>
+      <span id="slMax">– kt</span>
+    </div>
     <div class="cache-note" id="cacheNote">Tiles you've seen are cached for offline viewing</div>
   </div>
 
@@ -194,6 +269,28 @@
     <button class="action ghost" id="graphBtn">Show Flight Graph</button>
     <button class="action ghost" id="csvBtn">Export CSV</button>
     <button class="action ghost" id="jsonBtn">Export JSON</button>
+    <button class="action ghost" id="shareBtn">Share Trip Summary</button>
+  </div>
+
+  <div class="plot-box" id="tripCard" style="display:none;">
+    <div class="label"><span>Trip Summary</span><span id="tripDuration">–</span></div>
+    <div class="trip-grid">
+      <div class="trip-stat"><span class="ts-label">Distance</span><span class="ts-val" id="tsDistance">–</span></div>
+      <div class="trip-stat"><span class="ts-label">Elev gain</span><span class="ts-val" id="tsElevGain">–</span></div>
+      <div class="trip-stat"><span class="ts-label">Elev loss</span><span class="ts-val" id="tsElevLoss">–</span></div>
+      <div class="trip-stat"><span class="ts-label">Max speed</span><span class="ts-val" id="tsMaxSpd">–</span></div>
+      <div class="trip-stat"><span class="ts-label">Max G</span><span class="ts-val" id="tsMaxG">–</span></div>
+      <div class="trip-stat"><span class="ts-label">Duration</span><span class="ts-val" id="tsDuration">–</span></div>
+    </div>
+    <div class="peak-list" id="peakList"></div>
+  </div>
+
+  <div class="plot-box" id="replayBox" style="display:none;">
+    <div class="label"><span>Replay</span><span id="replayTime">00:00:00 / 00:00:00</span></div>
+    <input type="range" id="replaySlider" min="0" max="0" value="0">
+    <div class="controls" style="margin-top:10px;">
+      <button class="action ghost" id="replayPlayBtn">Play</button>
+    </div>
   </div>
 
   <div class="plot-box" id="graphBox" style="display:none;">
@@ -234,7 +331,35 @@
     startT: null,
     maxAltM: -Infinity,
     maxSpdMps: -Infinity,
-    gotFirstFix: false
+    gotFirstFix: false,
+    trackSegments: [],   // {layer: L.Polyline, speedMps: number|null}
+    trackLastLatLon: null,
+    history: [],         // rolling {tMs, altM, spdMps, vsFpm} for sparklines, last ~90s
+    gravity: null,       // slow-moving estimate of gravity vector from accelerationIncludingGravity
+    ggTrail: [],         // rolling {lat: g, lon: g} samples for the G-G diagram
+    lastGGDrawMs: 0,
+    maxG: -Infinity,
+    peaks: {             // reset each time logging starts
+      brake: { g: 0, t: null },
+      accel: { g: 0, t: null },
+      turn:  { g: 0, t: null },
+      bump:  { g: 0, t: null }
+    },
+    mode: 'plane',
+    vertGBuf: [],        // rolling {tMs, vertG} for the turbulence/comfort score
+    leanDeg: null,
+    maxLeanDeg: 0,
+    orientationAttached: false,
+    replayMarker: null,
+    replayPlaying: false,
+    replayTimer: null,
+    kf: {              // GPS Kalman filter + jitter rejection bookkeeping
+      filter: null,
+      originLat: 0, originLon: 0,
+      lastAccepted: null,   // {lat, lon, tMs} of last fix that passed jitter rejection
+      lastFixMs: null,
+      predicting: false
+    }
   };
 
   var $ = function(id){ return document.getElementById(id); };
@@ -265,6 +390,56 @@
     return Math.round(val).toLocaleString();
   }
 
+  // ---------- speed -> color (blue/slow -> cyan -> green -> amber -> red/fast) ----------
+  var SPEED_COLOR_STOPS = [
+    {t:0,    c:[59,108,255]},
+    {t:0.25, c:[95,216,232]},
+    {t:0.5,  c:[51,224,122]},
+    {t:0.75, c:[255,182,72]},
+    {t:1,    c:[255,90,90]}
+  ];
+  function colorForT(t){
+    t = Math.max(0, Math.min(1, t));
+    for (var i=0; i<SPEED_COLOR_STOPS.length-1; i++){
+      var s0 = SPEED_COLOR_STOPS[i], s1 = SPEED_COLOR_STOPS[i+1];
+      if (t >= s0.t && t <= s1.t){
+        var f = (t-s0.t) / ((s1.t-s0.t) || 1);
+        var r = Math.round(s0.c[0] + (s1.c[0]-s0.c[0])*f);
+        var g = Math.round(s0.c[1] + (s1.c[1]-s0.c[1])*f);
+        var b = Math.round(s0.c[2] + (s1.c[2]-s0.c[2])*f);
+        return 'rgb('+r+','+g+','+b+')';
+      }
+    }
+    var last = SPEED_COLOR_STOPS[SPEED_COLOR_STOPS.length-1].c;
+    return 'rgb('+last[0]+','+last[1]+','+last[2]+')';
+  }
+  function colorForSpeed(speedMps, maxSpeedMps){
+    if (speedMps === null || speedMps === undefined || !isFinite(maxSpeedMps) || maxSpeedMps <= 0) return '#5fd8e8';
+    return colorForT(speedMps / maxSpeedMps);
+  }
+  function updateSpeedLegend(){
+    $('slMax').textContent = isFinite(state.maxSpdMps) && state.maxSpdMps > 0
+      ? (fmtSpd(state.maxSpdMps) + ' ' + state.unitSpeed)
+      : '– ' + state.unitSpeed;
+  }
+
+  // ---------- shared helpers ----------
+  function fmtDuration(sec){
+    sec = Math.max(0, Math.floor(sec));
+    var hh = String(Math.floor(sec/3600)).padStart(2,'0');
+    var mm = String(Math.floor((sec%3600)/60)).padStart(2,'0');
+    var ss = String(Math.floor(sec%60)).padStart(2,'0');
+    return hh+':'+mm+':'+ss;
+  }
+  function haversineM(lat1, lon1, lat2, lon2){
+    var R = 6371000;
+    var toRad = Math.PI/180;
+    var dLat = (lat2-lat1)*toRad, dLon = (lon2-lon1)*toRad;
+    var a = Math.sin(dLat/2)*Math.sin(dLat/2) +
+            Math.cos(lat1*toRad)*Math.cos(lat2*toRad)*Math.sin(dLon/2)*Math.sin(dLon/2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+  }
+
   // ---------- units toggle ----------
   document.querySelectorAll('#altSeg button').forEach(function(b){
     b.addEventListener('click', function(){
@@ -273,6 +448,7 @@
       state.unitAlt = b.dataset.u;
       $('altUnit').textContent = state.unitAlt;
       if (state.lastAltM !== null) $('altVal').textContent = fmtAlt(state.lastAltM);
+      drawSparklines();
     });
   });
   document.querySelectorAll('#spdSeg button').forEach(function(b){
@@ -282,6 +458,25 @@
       state.unitSpeed = b.dataset.u;
       $('spdUnit').textContent = state.unitSpeed;
       if (state.lastSpdMps !== undefined) $('spdVal').textContent = fmtSpd(state.lastSpdMps);
+      updateSpeedLegend();
+      drawSpeedGauge(state.lastSpdMps);
+      drawSparklines();
+    });
+  });
+
+  // ---------- mode switcher (Plane / Car / Bike) ----------
+  document.querySelectorAll('#modeSeg button').forEach(function(b){
+    b.addEventListener('click', function(){
+      document.querySelectorAll('#modeSeg button').forEach(function(x){ x.classList.remove('active'); });
+      b.classList.add('active');
+      state.mode = b.dataset.mode;
+
+      var isBike = state.mode === 'bike';
+      $('leanGauge').style.display = isBike ? 'block' : 'none';
+      $('modeRow').classList.toggle('single-col', !isBike);
+      $('turbLabel').textContent = state.mode === 'plane' ? 'Turbulence' : 'Ride Comfort';
+
+      if (isBike) ensureOrientationPermission();
     });
   });
 
@@ -303,6 +498,9 @@
     }
     g.innerHTML = html;
   })();
+
+  drawSpeedGauge(null);
+  drawGG();
 
   function setHeading(deg){
     if (deg === null || deg === undefined || isNaN(deg)) return;
@@ -329,7 +527,7 @@
   // NOT wait for a fresh GPS fix. Waiting for a fix before creating the map meant
   // the map div just stayed a blank gray box for however long a fix took (which,
   // indoors or with a weak signal, can be a long time or never).
-  var map = null, flightPath = null, posMarker = null, mapInited = false;
+  var map = null, posMarker = null, mapInited = false;
   var LAST_POS_KEY = 'flightapp_last_pos';
 
   function loadLastKnownPos(){
@@ -368,8 +566,6 @@
     L.control.layers({ 'Streets': streets, 'Satellite': satellite }, {}, { collapsed: true }).addTo(map);
     L.control.scale({ imperial: true, metric: true }).addTo(map);
 
-    flightPath = L.polyline([], { color: '#5fd8e8', weight: 3, opacity: 0.85 }).addTo(map);
-
     // if tiles fail to load (fully offline, never cached) let the person know instead of a silent blank grid
     var tileErrorCount = 0;
     streets.on('tileerror', function(){
@@ -381,7 +577,7 @@
     $('mapStatus').textContent = 'waiting for fix…';
   }
 
-  function updateMap(lat, lon){
+  function updateMap(lat, lon, speedMps){
     if (!mapInited) initMapShell();
 
     saveLastKnownPos(lat, lon);
@@ -391,7 +587,13 @@
     } else {
       posMarker.setLatLng([lat, lon]);
     }
-    flightPath.addLatLng([lat, lon]);
+
+    if (state.trackLastLatLon){
+      var color = colorForSpeed(speedMps, state.maxSpdMps);
+      var seg = L.polyline([state.trackLastLatLon, [lat, lon]], { color: color, weight: 4, opacity: 0.85 }).addTo(map);
+      state.trackSegments.push({ layer: seg, speedMps: (speedMps===null||speedMps===undefined) ? null : speedMps });
+    }
+    state.trackLastLatLon = [lat, lon];
 
     if (!state.gotFirstFix){
       state.gotFirstFix = true;
@@ -400,6 +602,16 @@
     } else {
       map.panTo([lat, lon], { animate: true });
     }
+  }
+
+  // Segment colors are drawn using the running max speed seen so far, so early
+  // segments (drawn before the true session max was known) end up looking cooler
+  // than they should relative to the final scale. Repaint everything once the max
+  // is locked in (on Stop Log) so the whole track reads consistently.
+  function recolorTrackToFinalScale(){
+    state.trackSegments.forEach(function(seg){
+      seg.layer.setStyle({ color: colorForSpeed(seg.speedMps, state.maxSpdMps) });
+    });
   }
 
   // ---------- generic line graph for post-flight review ----------
@@ -439,6 +651,150 @@
     if (rangeElId) $(rangeElId).textContent = Math.round(minV)+'–'+Math.round(maxV)+' '+unitLabel;
   }
 
+  // ---------- circular speedometer ----------
+  // Sweeps 270 deg (135 deg to 405 deg in canvas-arc terms, i.e. clockwise from
+  // bottom-left through the top to bottom-right) -- classic automotive gauge shape.
+  var SPEEDO_START_DEG = 135, SPEEDO_END_DEG = 405;
+  function niceScaleMax(v){
+    var steps = [10,20,30,50,75,100,150,200,250,300,400,500,600,800,1000,1200,1500,2000,3000,5000];
+    for (var i=0; i<steps.length; i++){ if (steps[i] >= v) return steps[i]; }
+    return Math.ceil(v/500)*500;
+  }
+  function drawSpeedGauge(speedMps){
+    var canvas = $('speedoCanvas');
+    var ctx = canvas.getContext('2d');
+    var w = canvas.width, h = canvas.height;
+    var cx = w/2, cy = h/2, r = Math.min(w,h)/2 - 10;
+    ctx.clearRect(0,0,w,h);
+
+    var val = speedMps===null||speedMps===undefined||isNaN(speedMps) ? 0 :
+      (state.unitSpeed==='kt' ? mpsToKt(speedMps) : state.unitSpeed==='kmh' ? mpsToKmh(speedMps) : mpsToMph(speedMps));
+    var maxDisplay = niceScaleMax(Math.max(
+      state.unitSpeed==='kt' ? mpsToKt(isFinite(state.maxSpdMps)&&state.maxSpdMps>0?state.maxSpdMps:0) :
+      state.unitSpeed==='kmh' ? mpsToKmh(isFinite(state.maxSpdMps)&&state.maxSpdMps>0?state.maxSpdMps:0) :
+      mpsToMph(isFinite(state.maxSpdMps)&&state.maxSpdMps>0?state.maxSpdMps:0),
+      val) * 1.15 || 20);
+
+    var toRad = function(d){ return d*Math.PI/180; };
+    var frac = Math.max(0, Math.min(1, val/maxDisplay));
+    var startRad = toRad(SPEEDO_START_DEG), endRad = toRad(SPEEDO_END_DEG);
+
+    // background track
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, startRad, endRad, false);
+    ctx.strokeStyle = '#1a232c'; ctx.lineWidth = 10; ctx.lineCap = 'round';
+    ctx.stroke();
+
+    // progress arc
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, startRad, startRad + frac*(endRad-startRad), false);
+    ctx.strokeStyle = frac > 0.9 ? '#ff5a5a' : '#5fd8e8';
+    ctx.lineWidth = 10; ctx.lineCap = 'round';
+    ctx.stroke();
+
+    // tick marks at 0/25/50/75/100%
+    ctx.strokeStyle = '#3a4d5c'; ctx.lineWidth = 2;
+    [0,0.25,0.5,0.75,1].forEach(function(f){
+      var a = startRad + f*(endRad-startRad);
+      var x1 = cx + Math.cos(a)*(r-14), y1 = cy + Math.sin(a)*(r-14);
+      var x2 = cx + Math.cos(a)*(r-6),  y2 = cy + Math.sin(a)*(r-6);
+      ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+    });
+
+    // needle
+    var needleAngle = startRad + frac*(endRad-startRad);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(needleAngle)*(r-16), cy + Math.sin(needleAngle)*(r-16));
+    ctx.strokeStyle = '#eaf4f8'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy, 4, 0, Math.PI*2); ctx.fillStyle = '#eaf4f8'; ctx.fill();
+  }
+
+  // ---------- live scrolling sparklines (last ~90s) ----------
+  var SPARK_WINDOW_MS = 90000;
+  function pushHistory(altM, spdMps, vsFpm){
+    var nowMs = Date.now();
+    state.history.push({ tMs: nowMs, altM: altM, spdMps: spdMps, vsFpm: vsFpm });
+    var cutoff = nowMs - SPARK_WINDOW_MS;
+    while (state.history.length && state.history[0].tMs < cutoff) state.history.shift();
+  }
+  function drawSparkline(canvas, values, color){
+    var ctx = canvas.getContext('2d');
+    var w = canvas.width, h = canvas.height;
+    ctx.clearRect(0,0,w,h);
+    var pts = values.filter(function(v){ return v!==null && v!==undefined && !isNaN(v); });
+    if (pts.length < 2) return;
+    var minV = Math.min.apply(null, pts), maxV = Math.max.apply(null, pts);
+    if (minV === maxV){ minV -= 1; maxV += 1; }
+    ctx.beginPath();
+    ctx.strokeStyle = color; ctx.lineWidth = 1.5;
+    values.forEach(function(v, i){
+      if (v===null || v===undefined || isNaN(v)) return;
+      var x = (w-2) * i/(values.length-1) + 1;
+      var y = h-2 - (h-4) * (v-minV)/(maxV-minV);
+      if (i===0 || values[i-1]===null || values[i-1]===undefined) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+    });
+    ctx.stroke();
+  }
+  function drawSparklines(){
+    if (state.history.length < 2) return;
+    drawSparkline($('altSpark'), state.history.map(function(p){
+      return p.altM===null||p.altM===undefined ? null : (state.unitAlt==='ft'? mToFt(p.altM) : p.altM);
+    }), '#5fd8e8');
+    drawSparkline($('spdSpark'), state.history.map(function(p){
+      if (p.spdMps===null||p.spdMps===undefined) return null;
+      return state.unitSpeed==='kt'? mpsToKt(p.spdMps) : state.unitSpeed==='kmh'? mpsToKmh(p.spdMps) : mpsToMph(p.spdMps);
+    }), '#eaf4f8');
+    drawSparkline($('vsSpark'), state.history.map(function(p){ return p.vsFpm; }), '#33e07a');
+  }
+
+  // ---------- G-G diagram ----------
+  function drawGG(){
+    var canvas = $('ggCanvas');
+    var ctx = canvas.getContext('2d');
+    var w = canvas.width, h = canvas.height;
+    var cx = w/2, cy = h/2;
+    var scale = Math.min(w,h)/2 - 20; // pixels per g, grid maxes out at ~1.5g
+    var maxG = 1.5;
+    ctx.clearRect(0,0,w,h);
+
+    // grid rings at 0.5g / 1.0g / 1.5g
+    ctx.strokeStyle = '#22303d'; ctx.lineWidth = 1;
+    [0.5,1.0,1.5].forEach(function(g){
+      ctx.beginPath();
+      ctx.arc(cx, cy, scale*g/maxG, 0, Math.PI*2);
+      ctx.stroke();
+    });
+    ctx.fillStyle = '#7d94a3'; ctx.font = '9px ui-monospace,monospace';
+    ctx.fillText('1.0g', cx + scale*1.0/maxG*0.7, cy - scale*1.0/maxG*0.7);
+
+    // crosshair axes
+    ctx.beginPath();
+    ctx.moveTo(cx-scale-8, cy); ctx.lineTo(cx+scale+8, cy);
+    ctx.moveTo(cx, cy-scale-8); ctx.lineTo(cx, cy+scale+8);
+    ctx.strokeStyle = '#2a3a48'; ctx.stroke();
+
+    // fading trail
+    var trail = state.ggTrail;
+    for (var i=0; i<trail.length; i++){
+      var p = trail[i];
+      var alpha = 0.15 + 0.75 * (i/Math.max(1,trail.length-1));
+      ctx.beginPath();
+      ctx.arc(cx + p.lat*scale/maxG, cy - p.lon*scale/maxG, 2.5, 0, Math.PI*2);
+      ctx.fillStyle = 'rgba(95,216,232,' + alpha.toFixed(2) + ')';
+      ctx.fill();
+    }
+    // current point highlighted
+    if (trail.length){
+      var cur = trail[trail.length-1];
+      ctx.beginPath();
+      ctx.arc(cx + cur.lat*scale/maxG, cy - cur.lon*scale/maxG, 4.5, 0, Math.PI*2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+    }
+  }
+
   // ---------- VS / G gauges ----------
   function updateVS(fpm){
     $('vsNum').textContent = Math.round(fpm);
@@ -456,18 +812,301 @@
     $('gNeedle').style.left = (pct*100)+'%';
   }
 
-  // ---------- device motion (G-force) ----------
+  // ---------- turbulence / ride-comfort score (rolling stdev of vertical G) ----------
+  var TURB_WINDOW_MS = 8000;
+  function classifyTurbulence(score, mode){
+    if (mode === 'plane'){
+      return score>=85 ? 'Smooth' : score>=65 ? 'Light' : score>=40 ? 'Moderate' : 'Severe';
+    }
+    return score>=85 ? 'Comfortable' : score>=65 ? 'Mild' : score>=40 ? 'Rough' : 'Very rough';
+  }
+  function pushTurbulenceSample(vertG){
+    var nowMs = Date.now();
+    state.vertGBuf.push({ tMs: nowMs, v: vertG });
+    var cutoff = nowMs - TURB_WINDOW_MS;
+    while (state.vertGBuf.length && state.vertGBuf[0].tMs < cutoff) state.vertGBuf.shift();
+    if (state.vertGBuf.length < 4) return;
+
+    var vals = state.vertGBuf.map(function(s){ return s.v; });
+    var mean = vals.reduce(function(a,b){ return a+b; }, 0) / vals.length;
+    var variance = vals.reduce(function(a,b){ return a + (b-mean)*(b-mean); }, 0) / vals.length;
+    var stdev = Math.sqrt(variance);
+    var score = Math.max(0, Math.min(100, Math.round(100 - stdev*400)));
+
+    $('turbNum').textContent = score;
+    $('turbBig').innerHTML = classifyTurbulence(score, state.mode) + ' <span style="font-size:11px;color:var(--ink-dim);font-weight:400;">' + score + '/100</span>';
+    var fill = $('turbFill');
+    fill.style.width = score + '%';
+    fill.style.background = score>=65 ? 'var(--green)' : score>=40 ? 'var(--amber)' : 'var(--red)';
+  }
+
+  // ---------- lean angle (bike) ----------
+  function updateLeanGauge(deg){
+    $('leanSideLabel').textContent = Math.abs(deg) < 1 ? 'Upright' : (deg < 0 ? Math.round(-deg)+'° L' : Math.round(deg)+'° R');
+    $('leanBig').textContent = Math.round(Math.abs(deg)) + '°';
+    $('leanMax').textContent = Math.round(state.maxLeanDeg) + '°';
+    var pct = Math.max(-1, Math.min(1, deg/60));
+    var fill = $('leanFill');
+    if (pct >= 0){ fill.style.left = '50%'; fill.style.width = (pct*50)+'%'; }
+    else { fill.style.left = (50+pct*50)+'%'; fill.style.width = (-pct*50)+'%'; }
+    fill.style.background = Math.abs(deg) > 45 ? 'var(--red)' : Math.abs(deg) > 30 ? 'var(--amber)' : 'var(--green)';
+  }
+  function handleOrientation(e){
+    if (e.gamma === null || e.gamma === undefined) return;
+    state.leanDeg = e.gamma;
+    if (state.mode === 'bike'){
+      if (state.logging) state.maxLeanDeg = Math.max(state.maxLeanDeg, Math.abs(e.gamma));
+      updateLeanGauge(e.gamma);
+    }
+  }
+  function ensureOrientationPermission(){
+    if (state.orientationAttached) return;
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function'){
+      DeviceOrientationEvent.requestPermission().then(function(resp){
+        if (resp === 'granted'){
+          window.addEventListener('deviceorientation', handleOrientation);
+          state.orientationAttached = true;
+        }
+      }).catch(function(){ /* ignore, gauge just stays at 0 */ });
+    } else if ('DeviceOrientationEvent' in window){
+      window.addEventListener('deviceorientation', handleOrientation);
+      state.orientationAttached = true;
+    }
+  }
+
+  // ---------- device motion (G-force, G-G diagram, peak events) ----------
   function handleMotion(e){
     var a = e.accelerationIncludingGravity;
     if (!a || a.x===null) return;
     var mag = Math.sqrt((a.x||0)*(a.x||0) + (a.y||0)*(a.y||0) + (a.z||0)*(a.z||0)) / 9.80665;
     state.gSmoothed = state.gSmoothed*0.85 + mag*0.15;
     updateG(state.gSmoothed);
+    if (state.logging) state.maxG = Math.max(state.maxG, state.gSmoothed);
+
+    // linear (gravity-free) acceleration -- prefer the browser's own estimate
+    // (event.acceleration) when available, else derive one with a slow-moving
+    // gravity estimate. This assumes the phone is roughly fixed relative to the
+    // vehicle (e.g. mounted), which is the realistic case for G-G/peak use.
+    var lin = e.acceleration;
+    var linX, linY, linZ;
+    if (lin && lin.x !== null && lin.x !== undefined){
+      linX = lin.x; linY = lin.y; linZ = lin.z;
+    } else {
+      if (!state.gravity) state.gravity = { x:a.x||0, y:a.y||0, z:a.z||0 };
+      else {
+        state.gravity.x = state.gravity.x*0.9 + (a.x||0)*0.1;
+        state.gravity.y = state.gravity.y*0.9 + (a.y||0)*0.1;
+        state.gravity.z = state.gravity.z*0.9 + (a.z||0)*0.1;
+      }
+      linX = (a.x||0) - state.gravity.x;
+      linY = (a.y||0) - state.gravity.y;
+      linZ = (a.z||0) - state.gravity.z;
+    }
+
+    var latG = linX / 9.80665;   // left/right
+    var longG = linY / 9.80665;  // forward(+)/braking(-)
+    var vertG = linZ / 9.80665;  // bump/jolt
+
+    pushTurbulenceSample(vertG);
+
+    state.ggTrail.push({ lat: latG, lon: longG });
+    if (state.ggTrail.length > 150) state.ggTrail.shift();
+    var nowMs = Date.now();
+    if (nowMs - state.lastGGDrawMs > 100){
+      state.lastGGDrawMs = nowMs;
+      drawGG();
+    }
+
+    if (state.logging && state.startT){
+      var tSec = (Date.now() - state.startT)/1000;
+      if (longG < state.peaks.brake.g) state.peaks.brake = { g: longG, t: tSec };
+      if (longG > state.peaks.accel.g) state.peaks.accel = { g: longG, t: tSec };
+      if (Math.abs(latG) > Math.abs(state.peaks.turn.g)) state.peaks.turn = { g: latG, t: tSec };
+      if (Math.abs(vertG) > Math.abs(state.peaks.bump.g)) state.peaks.bump = { g: vertG, t: tSec };
+    }
   }
+
+  // ---------- small matrix helpers (generic, used only by the Kalman filter) ----------
+  function matMul(A, B){
+    var m=A.length, n=B.length, p=B[0].length, C=[];
+    for (var i=0;i<m;i++){ C.push([]); for (var j=0;j<p;j++){ var s=0; for (var k=0;k<n;k++) s+=A[i][k]*B[k][j]; C[i].push(s); } }
+    return C;
+  }
+  function matTranspose(A){
+    var m=A.length, n=A[0].length, T=[];
+    for (var j=0;j<n;j++){ T.push([]); for (var i=0;i<m;i++) T[j].push(A[i][j]); }
+    return T;
+  }
+  function matAdd(A,B){ return A.map(function(row,i){ return row.map(function(v,j){ return v+B[i][j]; }); }); }
+  function matSub(A,B){ return A.map(function(row,i){ return row.map(function(v,j){ return v-B[i][j]; }); }); }
+  function mat2x2Inv(A){
+    var a=A[0][0], b=A[0][1], c=A[1][0], d=A[1][1];
+    var det = a*d - b*c;
+    if (Math.abs(det) < 1e-9) det = 1e-9;
+    return [[d/det, -b/det],[-c/det, a/det]];
+  }
+  function matIdentity(n){
+    var I=[]; for (var i=0;i<n;i++){ I.push([]); for (var j=0;j<n;j++) I[i].push(i===j?1:0); } return I;
+  }
+
+  // ---------- GPS Kalman filter (constant-velocity model, 2D local plane) ----------
+  // State x = [px, py, vx, vy] in meters / (m/s) on a local flat-earth projection
+  // around a rolling origin. Position updates come from every accepted fix; a
+  // velocity update additionally pulls the filter's speed/heading toward the
+  // device's own reported speed/heading when it provides one (usually Doppler-
+  // derived and fairly accurate). When the device doesn't report speed/heading,
+  // the velocity state is left to fall back on consecutive position fixes alone
+  // -- exactly the "derive from consecutive points" behavior, just done through
+  // the same filter instead of a separate two-point diff.
+  function KalmanFilter2D(sigmaAccel){
+    this.sigmaAccel = sigmaAccel || 3; // m/s^2, generous process noise for vehicles/aircraft
+    this.x = null; this.P = null; this.lastTs = null;
+  }
+  KalmanFilter2D.prototype.reset = function(px, py, ts){
+    this.x = [[px],[py],[0],[0]];
+    this.P = [[100,0,0,0],[0,100,0,0],[0,0,100,0],[0,0,0,100]];
+    this.lastTs = ts;
+  };
+  KalmanFilter2D.prototype.predict = function(ts){
+    if (this.x === null) return;
+    var dt = (ts - this.lastTs)/1000;
+    if (dt <= 0) return;
+    this.lastTs = ts;
+    var F = [[1,0,dt,0],[0,1,0,dt],[0,0,1,0],[0,0,0,1]];
+    var G = [[dt*dt/2,0],[0,dt*dt/2],[dt,0],[0,dt]];
+    var qa = this.sigmaAccel*this.sigmaAccel;
+    var Q = matMul(matMul(G, [[qa,0],[0,qa]]), matTranspose(G));
+    this.x = matMul(F, this.x);
+    this.P = matAdd(matMul(matMul(F, this.P), matTranspose(F)), Q);
+  };
+  function kalmanCorrect(kf, H, R, z){
+    var Hx = matMul(H, kf.x);
+    var y = matSub(z, Hx);
+    var S = matAdd(matMul(matMul(H, kf.P), matTranspose(H)), R);
+    var Sinv = mat2x2Inv(S);
+    var K = matMul(matMul(kf.P, matTranspose(H)), Sinv);
+    kf.x = matAdd(kf.x, matMul(K, y));
+    var KH = matMul(K, H);
+    kf.P = matMul(matSub(matIdentity(4), KH), kf.P);
+  }
+  KalmanFilter2D.prototype.update = function(zx, zy, sigmaPos, ts){
+    if (this.x === null){ this.reset(zx, zy, ts); return; }
+    this.predict(ts);
+    kalmanCorrect(this, [[1,0,0,0],[0,1,0,0]], [[sigmaPos*sigmaPos,0],[0,sigmaPos*sigmaPos]], [[zx],[zy]]);
+  };
+  KalmanFilter2D.prototype.updateVelocity = function(vx, vy, sigmaV, ts){
+    if (this.x === null) return;
+    this.predict(ts);
+    kalmanCorrect(this, [[0,0,1,0],[0,0,0,1]], [[sigmaV*sigmaV,0],[0,sigmaV*sigmaV]], [[vx],[vy]]);
+  };
+  KalmanFilter2D.prototype.getState = function(){
+    return this.x === null ? null : { px:this.x[0][0], py:this.x[1][0], vx:this.x[2][0], vy:this.x[3][0] };
+  };
+
+  // Flat-earth local-plane projection around an origin -- fine for smoothing
+  // nearby fixes, but distorts over very long distances, so the origin is
+  // periodically recentered as the fix drifts far from it (see reoriginIfNeeded).
+  function projectToLocal(lat, lon, originLat, originLon){
+    var R = 6371000, toRad = Math.PI/180;
+    return {
+      x: (lon-originLon)*toRad*R*Math.cos(originLat*toRad),
+      y: (lat-originLat)*toRad*R
+    };
+  }
+  function unprojectFromLocal(x, y, originLat, originLon){
+    var R = 6371000, toDeg = 180/Math.PI;
+    return {
+      lat: originLat + (y/R)*toDeg,
+      lon: originLon + (x/(R*Math.cos(originLat*Math.PI/180)))*toDeg
+    };
+  }
+  function reoriginIfNeeded(lat, lon){
+    var d = haversineM(state.kf.originLat, state.kf.originLon, lat, lon);
+    if (d > 50000 && state.kf.filter.x){
+      var est = state.kf.filter.getState();
+      var absPos = unprojectFromLocal(est.px, est.py, state.kf.originLat, state.kf.originLon);
+      state.kf.originLat = lat; state.kf.originLon = lon;
+      var newLocal = projectToLocal(absPos.lat, absPos.lon, state.kf.originLat, state.kf.originLon);
+      state.kf.filter.x[0][0] = newLocal.x;
+      state.kf.filter.x[1][0] = newLocal.y;
+    }
+  }
+
+  // ---------- jitter rejection + fallback + Kalman smoothing, run on every raw fix ----------
+  function filterFix(pos){
+    var raw = pos.coords;
+    var now = pos.timestamp;
+    var lat = raw.latitude, lon = raw.longitude;
+
+    if (state.kf.lastAccepted){
+      var dt0 = (now - state.kf.lastAccepted.tMs)/1000;
+      if (dt0 > 0 && dt0 < 30){
+        var dist0 = haversineM(state.kf.lastAccepted.lat, state.kf.lastAccepted.lon, lat, lon);
+        var maxPlausible = Math.max(350, (isFinite(state.maxSpdMps) && state.maxSpdMps>0 ? state.maxSpdMps : 0) * 1.5);
+        if (dist0/dt0 > maxPlausible || (raw.accuracy && raw.accuracy > 2000)){
+          return null; // physically implausible jump or a wildly unreliable fix -- discard
+        }
+      }
+    }
+    state.kf.lastAccepted = { lat: lat, lon: lon, tMs: now };
+    state.kf.lastFixMs = now;
+    state.kf.predicting = false;
+
+    if (!state.kf.filter){
+      state.kf.filter = new KalmanFilter2D(3);
+      state.kf.originLat = lat; state.kf.originLon = lon;
+      state.kf.filter.reset(0, 0, now);
+    } else {
+      reoriginIfNeeded(lat, lon);
+    }
+    var local = projectToLocal(lat, lon, state.kf.originLat, state.kf.originLon);
+    var sigmaPos = Math.max(3, raw.accuracy || 15);
+    state.kf.filter.update(local.x, local.y, sigmaPos, now);
+
+    if (raw.speed !== null && raw.speed !== undefined && raw.heading !== null && raw.heading !== undefined && !isNaN(raw.heading)){
+      var hRad = raw.heading * Math.PI/180;
+      state.kf.filter.updateVelocity(raw.speed*Math.sin(hRad), raw.speed*Math.cos(hRad), 2, now);
+    }
+
+    var est = state.kf.filter.getState();
+    var smoothedPos = unprojectFromLocal(est.px, est.py, state.kf.originLat, state.kf.originLon);
+    var smoothedSpeed = Math.sqrt(est.vx*est.vx + est.vy*est.vy);
+    var smoothedHeading = smoothedSpeed > 0.3 ? (((Math.atan2(est.vx, est.vy)*180/Math.PI) + 360) % 360) : null;
+
+    return {
+      latitude: smoothedPos.lat, longitude: smoothedPos.lon,
+      altitude: raw.altitude, altitudeAccuracy: raw.altitudeAccuracy, accuracy: raw.accuracy,
+      speed: smoothedSpeed, heading: smoothedHeading
+    };
+  }
+
+  // While engaged, if no fix has landed in a few seconds, keep the map/speed
+  // moving smoothly by predicting forward from the filter's last velocity
+  // estimate instead of freezing -- bounded to a short horizon so it doesn't
+  // extrapolate indefinitely through a real, long GPS outage.
+  setInterval(function(){
+    if (!state.watchId || !state.kf.filter || !state.kf.lastFixMs) return;
+    var now = Date.now();
+    var gap = (now - state.kf.lastFixMs)/1000;
+    if (gap > 3 && gap < 20){
+      state.kf.predicting = true;
+      state.kf.filter.predict(now);
+      var est = state.kf.filter.getState();
+      var pos = unprojectFromLocal(est.px, est.py, state.kf.originLat, state.kf.originLon);
+      var predSpeed = Math.sqrt(est.vx*est.vx + est.vy*est.vy);
+      setFixStatus('searching', 'Predicting (' + Math.round(gap) + 's gap)');
+      drawSpeedGauge(predSpeed);
+      updateMap(pos.lat, pos.lon, predSpeed);
+    } else if (gap >= 20 && state.kf.predicting){
+      state.kf.predicting = false;
+      setFixStatus('poor', 'GPS gap too long');
+    }
+  }, 1000);
 
   // ---------- geolocation ----------
   function handlePosition(pos){
-    var c = pos.coords;
+    var c = filterFix(pos);
+    if (!c) return; // rejected as GPS jitter (implausible jump or a wildly unreliable fix)
     var now = pos.timestamp;
     state.lastGoodFixT = now;
 
@@ -508,6 +1147,7 @@
       state.lastSpdMps = c.speed;
       $('spdVal').textContent = fmtSpd(c.speed);
       state.maxSpdMps = Math.max(state.maxSpdMps, c.speed);
+      updateSpeedLegend();
     }
 
     // heading
@@ -515,8 +1155,13 @@
       setHeading(c.heading);
     }
 
+    // circular speedometer + rolling sparklines
+    drawSpeedGauge(c.speed);
+    pushHistory(c.altitude, c.speed, state.vsSmoothed);
+    drawSparklines();
+
     // live map
-    updateMap(c.latitude, c.longitude);
+    updateMap(c.latitude, c.longitude, c.speed);
 
     // log
     if (state.logging){
@@ -563,10 +1208,12 @@
     if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function'){
       DeviceMotionEvent.requestPermission().then(function(resp){
         if (resp === 'granted') window.addEventListener('devicemotion', handleMotion);
+        ensureOrientationPermission();
         proceed();
       }).catch(function(){ proceed(); });
     } else {
       window.addEventListener('devicemotion', handleMotion);
+      ensureOrientationPermission();
       proceed();
     }
   });
@@ -577,16 +1224,172 @@
       state.logging = true;
       state.log = [];
       state.startT = Date.now();
-      state.maxAltM = -Infinity; state.maxSpdMps = -Infinity;
+      state.maxAltM = -Infinity; state.maxSpdMps = -Infinity; state.maxG = -Infinity; state.maxLeanDeg = 0;
+      state.peaks = {
+        brake: { g: 0, t: null }, accel: { g: 0, t: null },
+        turn:  { g: 0, t: null }, bump:  { g: 0, t: null }
+      };
       $('logBtn').textContent = 'Stop Log';
       $('logBtn').classList.add('stop');
       $('exportRow').style.display = 'none';
       $('graphBox').style.display = 'none';
+      $('tripCard').style.display = 'none';
+      stopReplayPlayback();
+      $('replayBox').style.display = 'none';
     } else {
       state.logging = false;
       $('logBtn').textContent = 'Start Log';
       $('logBtn').classList.remove('stop');
-      if (state.log.length > 1) $('exportRow').style.display = 'flex';
+      if (state.log.length > 1){
+        $('exportRow').style.display = 'flex';
+        renderTripSummary();
+        stopReplayPlayback();
+        $('replaySlider').max = state.log.length - 1;
+        $('replaySlider').value = 0;
+        $('replayBox').style.display = 'block';
+        renderReplayFrame(0);
+      }
+      recolorTrackToFinalScale();
+    }
+  });
+
+  // ---------- trip stats + peak events ----------
+  function computeTripStats(){
+    var distM = 0, gainM = 0, lossM = 0;
+    var prevAlt = null;
+    for (var i=0; i<state.log.length; i++){
+      var p = state.log[i];
+      if (i > 0){
+        distM += haversineM(state.log[i-1].lat, state.log[i-1].lon, p.lat, p.lon);
+      }
+      if (p.alt_m !== null && p.alt_m !== undefined){
+        if (prevAlt !== null){
+          var d = p.alt_m - prevAlt;
+          if (d > 0) gainM += d; else lossM += -d;
+        }
+        prevAlt = p.alt_m;
+      }
+    }
+    var durationSec = state.log.length ? state.log[state.log.length-1].t : 0;
+    return { distM: distM, gainM: gainM, lossM: lossM, durationSec: durationSec };
+  }
+
+  function fmtDistance(m){
+    if (state.unitAlt === 'ft') return (m/1609.344).toFixed(1) + ' mi';
+    return (m/1000).toFixed(1) + ' km';
+  }
+  function fmtElev(m){
+    return state.unitAlt==='ft' ? Math.round(mToFt(m)).toLocaleString()+' ft' : Math.round(m).toLocaleString()+' m';
+  }
+
+  function peakRow(label, g, t){
+    if (t === null) return '<div class="pk-row"><span>'+label+'</span><span>–</span></div>';
+    return '<div class="pk-row"><span>'+label+'</span><span><b>'+g.toFixed(2)+'g</b> at '+fmtDuration(t)+'</span></div>';
+  }
+
+  function renderTripSummary(){
+    var stats = computeTripStats();
+    $('tripDuration').textContent = fmtDuration(stats.durationSec);
+    $('tsDistance').textContent = fmtDistance(stats.distM);
+    $('tsElevGain').textContent = fmtElev(stats.gainM);
+    $('tsElevLoss').textContent = fmtElev(stats.lossM);
+    $('tsMaxSpd').textContent = fmtSpd(state.maxSpdMps) + ' ' + state.unitSpeed;
+    $('tsMaxG').textContent = (isFinite(state.maxG) ? state.maxG.toFixed(2) : '1.00') + ' g';
+    $('tsDuration').textContent = fmtDuration(stats.durationSec);
+
+    $('peakList').innerHTML =
+      peakRow('Hardest brake', state.peaks.brake.g, state.peaks.brake.t) +
+      peakRow('Quickest accel', state.peaks.accel.g, state.peaks.accel.t) +
+      peakRow('Sharpest turn', state.peaks.turn.g, state.peaks.turn.t) +
+      peakRow('Biggest bump', state.peaks.bump.g, state.peaks.bump.t);
+
+    $('tripCard').style.display = 'block';
+  }
+
+  // ---------- route replay ----------
+  function stopReplayPlayback(){
+    if (state.replayTimer){ clearInterval(state.replayTimer); state.replayTimer = null; }
+    state.replayPlaying = false;
+    $('replayPlayBtn').textContent = 'Play';
+  }
+
+  function renderReplayFrame(idx){
+    var log = state.log;
+    if (!log.length) return;
+    idx = Math.max(0, Math.min(log.length-1, idx));
+    var p = log[idx];
+
+    $('altVal').textContent = fmtAlt(p.alt_m);
+    $('spdVal').textContent = fmtSpd(p.spd_mps);
+    drawSpeedGauge(p.spd_mps);
+    if (p.hdg !== null && p.hdg !== undefined) setHeading(p.hdg);
+
+    if (idx > 0){
+      var prev = log[idx-1];
+      var dt = p.t - prev.t;
+      if (dt > 0 && p.alt_m !== null && p.alt_m !== undefined && prev.alt_m !== null && prev.alt_m !== undefined){
+        updateVS(((p.alt_m - prev.alt_m)/dt) * 196.85);
+      }
+    }
+
+    if (!mapInited) initMapShell();
+    if (!state.replayMarker){
+      state.replayMarker = L.circleMarker([p.lat, p.lon], { radius: 6, color: '#ffb648', fillColor: '#ffb648', fillOpacity: 1 }).addTo(map);
+    } else {
+      state.replayMarker.setLatLng([p.lat, p.lon]);
+    }
+    map.panTo([p.lat, p.lon], { animate: false });
+
+    $('replayTime').textContent = fmtDuration(p.t) + ' / ' + fmtDuration(log[log.length-1].t);
+    $('replaySlider').value = idx;
+  }
+
+  $('replaySlider').addEventListener('input', function(){
+    stopReplayPlayback();
+    renderReplayFrame(parseInt(this.value, 10));
+  });
+
+  $('replayPlayBtn').addEventListener('click', function(){
+    if (state.replayPlaying){
+      stopReplayPlayback();
+      return;
+    }
+    state.replayPlaying = true;
+    $('replayPlayBtn').textContent = 'Pause';
+    var slider = $('replaySlider');
+    if (parseInt(slider.value, 10) >= state.log.length-1) slider.value = 0;
+    state.replayTimer = setInterval(function(){
+      var next = parseInt(slider.value, 10) + 1;
+      if (next > state.log.length-1){
+        stopReplayPlayback();
+        return;
+      }
+      renderReplayFrame(next);
+    }, 150);
+  });
+
+  $('shareBtn').addEventListener('click', function(){
+    var stats = computeTripStats();
+    var text = 'Cruise Gauge trip summary\n' +
+      'Duration: ' + fmtDuration(stats.durationSec) + '\n' +
+      'Distance: ' + fmtDistance(stats.distM) + '\n' +
+      'Elev gain/loss: ' + fmtElev(stats.gainM) + ' / ' + fmtElev(stats.lossM) + '\n' +
+      'Max speed: ' + fmtSpd(state.maxSpdMps) + ' ' + state.unitSpeed + '\n' +
+      'Max G: ' + (isFinite(state.maxG) ? state.maxG.toFixed(2) : '1.00') + 'g\n' +
+      'Hardest brake: ' + (state.peaks.brake.t!==null ? state.peaks.brake.g.toFixed(2)+'g at '+fmtDuration(state.peaks.brake.t) : '–') + '\n' +
+      'Quickest accel: ' + (state.peaks.accel.t!==null ? state.peaks.accel.g.toFixed(2)+'g at '+fmtDuration(state.peaks.accel.t) : '–') + '\n' +
+      'Sharpest turn: ' + (state.peaks.turn.t!==null ? state.peaks.turn.g.toFixed(2)+'g at '+fmtDuration(state.peaks.turn.t) : '–') + '\n' +
+      'Biggest bump: ' + (state.peaks.bump.t!==null ? state.peaks.bump.g.toFixed(2)+'g at '+fmtDuration(state.peaks.bump.t) : '–');
+
+    if (navigator.share){
+      navigator.share({ title: 'Cruise Gauge trip summary', text: text }).catch(function(){ /* user cancelled, ignore */ });
+    } else if (navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(text).then(function(){
+        $('shareBtn').textContent = 'Copied!';
+        setTimeout(function(){ $('shareBtn').textContent = 'Share Trip Summary'; }, 1500);
+      }).catch(function(){ download('trip-summary.txt', text); });
+    } else {
+      download('trip-summary.txt', text);
     }
   });
 
